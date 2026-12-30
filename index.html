@@ -2,6 +2,8 @@
 <html lang="zh-TW">
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>🍻 派對骰子中心</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -109,6 +111,7 @@
     <div id="menu-screen">
         <div class="menu-box">
             <h1>🍻 派對骰子中心</h1>
+            <div id="app-version" style="opacity:.65;font-size:.85rem;margin-top:-6px;">版本 v20261230-1515（吹牛各搖各的）</div>
             
             <div class="setting-group">
                 <label>選擇遊戲模式：</label>
@@ -185,7 +188,7 @@
         <div class="qr-big" id="qr-overlay-code"></div>
         <div>朋友掃 QR Code 加入同一房（點任意處關閉）</div>
     </div>
-    <div id="signature">蔡肯特製作</div>
+    <div id="signature">蔡肯特製作 · v20261230-1515</div>
 
     <script>
         const THEME = {
@@ -677,27 +680,28 @@
 
         // ===== 👥 連線同步（MQTT 公共 broker，免註冊；沿用派對小遊戲方式）=====
         const SYNC_BROKER = "wss://broker.emqx.io:8084/mqtt";
+        const APP_VERSION='v20261230-1515';
         let syncClient=null, syncRoom="", syncId="p"+Math.random().toString(36).slice(2,10);
         let syncMembers=new Map(), syncSeen=new Set(), syncHeartbeat=null, syncPrune=null;
         let applyingRemote=false, syncJoinedAt=0;
         const $id = id => document.getElementById(id);
         function escHtml(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-        function roomLink(){return location.origin+location.pathname+(syncRoom?"?room="+syncRoom:"")}
+        function roomLink(){return location.origin+location.pathname+"?v="+APP_VERSION+(syncRoom?"&room="+syncRoom:"")}
         function makeQr(el,text,size){el.innerHTML="";try{new QRCode(el,{text,width:size||170,height:size||170})}catch(e){}}
         function syncToast(msg){const t=$id('sync-toast');t.textContent=msg;t.style.display='block';
             clearTimeout(syncToast._t);syncToast._t=setTimeout(()=>t.style.display='none',4500)}
         function myName(){return $id('my-name').value.trim()||"玩家"}
         function syncSend(obj){
             if(!syncClient||!syncRoom||applyingRemote)return;
-            const msg={...obj,kind:"event",id:syncId,joined:syncJoinedAt,name:myName(),
+            const msg={...obj,kind:"event",ver:APP_VERSION,id:syncId,joined:syncJoinedAt,name:myName(),
                 eid:syncId+"-"+Date.now()+"-"+Math.random().toString(36).slice(2,7),ts:Date.now()};
             syncSeen.add(msg.eid);
-            try{syncClient.publish("kent18d/v1/"+syncRoom,JSON.stringify(msg),{qos:0})}catch(e){}
+            try{syncClient.publish("kent18d/v2/"+syncRoom,JSON.stringify(msg),{qos:0})}catch(e){}
         }
         function syncPresence(kind){
             if(!syncClient||!syncRoom)return;
-            const msg={kind:kind||"presence",id:syncId,joined:syncJoinedAt,name:myName(),ts:Date.now()};
-            try{syncClient.publish("kent18d/v1/"+syncRoom,JSON.stringify(msg),{qos:0})}catch(e){}
+            const msg={kind:kind||"presence",ver:APP_VERSION,id:syncId,joined:syncJoinedAt,name:myName(),ts:Date.now()};
+            try{syncClient.publish("kent18d/v2/"+syncRoom,JSON.stringify(msg),{qos:0})}catch(e){}
         }
         function updateRoomBar(){
             const inMenu=document.getElementById('menu-screen').style.display!=='none';
@@ -730,6 +734,7 @@
                 const old=syncMembers.get(m.id);
                 syncMembers.set(m.id,{name:m.name||"玩家",ts:Date.now(),
                     joined:(+m.joined>0?+m.joined:(old?old.joined:Date.now()))});
+                if(m.ver&&m.ver!==APP_VERSION)syncToast(`⚠️ ${m.name} 是舊版，請他重新整理頁面`);
                 if(m.kind==="hello"){syncPresence("presence");syncToast(`👋 ${m.name} 加入房間了！`)}
                 renderMembers();return;
             }
@@ -742,14 +747,14 @@
             renderMembers();
             applyingRemote=true;
             try{
-                if(m.game==="start"){ensureStarted(m);syncToast(`🎲 ${m.name} 開局了！`)}
+                if(m.game==="start"){if(gameState==='idle')ensureStarted(m);syncToast(`🎲 ${m.name} 開局了！`)}
                 else if(m.game==="rollStart"){
-                    if(m.mode!=='bowl'){syncToast(`⚡ ${m.name} 搖骰中…`)}
+                    if(m.mode!=='bowl'||currentMode!=='bowl'){syncToast(`⚡ ${m.name} 搖骰中…`)}
                     else{ensureStarted(m);
                         if(gameState==='idle'){startRolling();syncToast(`⚡ ${m.name} 搖骰中…`)}}
                 }
                 else if(m.game==="rollStop"){
-                    if(m.mode!=='bowl'){
+                    if(m.mode!=='bowl'||currentMode!=='bowl'){
                         syncToast(`🎲 ${m.name} 已停骰 ${+m.count||0} 顆（開牌看點數）`);
                     }else{
                         ensureStarted(m);
@@ -794,7 +799,7 @@
             syncClient=mqtt.connect(SYNC_BROKER,{connectTimeout:8000,reconnectPeriod:2000,keepalive:30,
                 clientId:"kent18d-"+syncId+"-"+Math.random().toString(36).slice(2,7)});
             syncClient.on("connect",()=>{
-                syncClient.subscribe("kent18d/v1/"+syncRoom,err=>{
+                syncClient.subscribe("kent18d/v2/"+syncRoom,err=>{
                     if(err){$id('room-status').textContent="⚠️ 加入房間失敗，請再試一次";return}
                     syncPresence("hello");renderMembers();
                     syncToast(`🏠 已進入房間 ${syncRoom}，分享 QR 給朋友一起玩！`);
