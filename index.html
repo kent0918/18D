@@ -455,7 +455,7 @@
 
         function startRolling() {
             initAudio();
-            if (!applyingRemote) syncSend({game:'rollStart', count:diceArray.filter(d=>!d.isExtracted).length});
+            if (!applyingRemote) syncSend({game:'rollStart', mode:currentMode, count:diceArray.filter(d=>!d.isExtracted).length});
             gameState = 'rolling';
             cupState = 'closed'; 
             document.getElementById('extract-ui').style.display = 'none'; 
@@ -472,9 +472,15 @@
 
         function stopRolling(presetValues) {
             if (!applyingRemote && syncRoom) {
-                const vals = diceArray.filter(d=>!d.isExtracted).map(()=>Math.floor(Math.random()*6)+1);
-                syncSend({game:'rollStop', vals:vals, count:vals.length});
-                presetValues = vals.slice();
+                const remaining = diceArray.filter(d=>!d.isExtracted).length;
+                if (currentMode === 'bowl') {
+                    const vals = Array.from({length:remaining},()=>Math.floor(Math.random()*6)+1);
+                    syncSend({game:'rollStop', mode:currentMode, vals:vals, count:vals.length});
+                    presetValues = vals.slice();
+                } else {
+                    // 吹牛/取骰：各搖各的，只通知顆數，不傳點數
+                    syncSend({game:'rollStop', mode:currentMode, count:remaining});
+                }
             }
             gameState = 'stopping';
             const shakeBtn = document.getElementById('shake-btn');
@@ -525,8 +531,8 @@
             if(currentMode === 'extract') {
                 document.getElementById('extract-ui').style.display = (cupState === 'open') ? 'grid' : 'none';
             }
-            if (!applyingRemote) syncSend({game:'open', open:cupState==='open',
-                vals:diceArray.map(d=>d.faceValue)});
+            if (!applyingRemote) syncSend({game:'open', mode:currentMode, open:cupState==='open',
+                vals:diceArray.filter(d=>!d.isExtracted).map(d=>d.faceValue)});
             if (cupState === 'open') showValuesLog();
         }
         function showValuesLog() {
@@ -537,7 +543,7 @@
 
         function extractDice(type) {
             if(gameState !== 'idle') return;
-            if (!applyingRemote) syncSend({game:'extract', type:type});
+            if (!applyingRemote) syncSend({game:'extract', mode:currentMode, type:type});
             let matched = 0;
             
             diceArray.forEach(dice => {
@@ -738,37 +744,31 @@
             try{
                 if(m.game==="start"){ensureStarted(m);syncToast(`🎲 ${m.name} 開局了！`)}
                 else if(m.game==="rollStart"){
-                    ensureStarted(m);
-                    if(gameState==='idle'){startRolling();syncToast(`⚡ ${m.name} 搖骰中…`)}
+                    if(m.mode!=='bowl'){syncToast(`⚡ ${m.name} 搖骰中…`)}
+                    else{ensureStarted(m);
+                        if(gameState==='idle'){startRolling();syncToast(`⚡ ${m.name} 搖骰中…`)}}
                 }
                 else if(m.game==="rollStop"){
-                    ensureStarted(m);
-                    const vals=(Array.isArray(m.vals)?m.vals:[]).map(v=>Math.min(6,Math.max(1,+v||1)));
-                    if(gameState==='idle')startRolling();
-                    if(gameState==='rolling'){
-                        stopRolling(vals.slice());
-                        syncToast(currentMode==='bowl'
-                            ? `🎲 ${m.name} 擲了 ${vals.length} 顆：${vals.join('、')}`
-                            : `🎲 ${m.name} 擲了 ${vals.length} 顆骰子（開牌看點數）`);
-                        if(navigator.vibrate)navigator.vibrate(120);
+                    if(m.mode!=='bowl'){
+                        syncToast(`🎲 ${m.name} 已停骰 ${+m.count||0} 顆（開牌看點數）`);
+                    }else{
+                        ensureStarted(m);
+                        const vals=(Array.isArray(m.vals)?m.vals:[]).map(v=>Math.min(6,Math.max(1,+v||1)));
+                        if(gameState==='idle')startRolling();
+                        if(gameState==='rolling'){
+                            stopRolling(vals.slice());
+                            syncToast(`🎲 ${m.name} 擲了 ${vals.length} 顆：${vals.join('、')}`);
+                            if(navigator.vibrate)navigator.vibrate(120);
+                        }
                     }
                 }
                 else if(m.game==="open"){
-                    ensureStarted(m);
-                    if(gameState==='idle'&&currentMode!=='bowl'){
-                        const want=m.open?'open':'closed';
-                        if(cupState!==want)toggleOpen();
-                        if(m.open&&Array.isArray(m.vals))
-                            syncToast(`🚨 ${m.name} 開牌！點數：${m.vals.join('、')}`);
-                    }
+                    if(m.open&&Array.isArray(m.vals))
+                        syncToast(`🚨 ${m.name} 開牌！點數：${m.vals.join('、')}`);
+                    else if(!m.open)syncToast(`🙈 ${m.name} 蓋上骰鐘`);
                 }
                 else if(m.game==="extract"){
-                    ensureStarted(m);
-                    if(gameState==='idle'){
-                        if(cupState!=='open')toggleOpen();
-                        extractDice(m.type);
-                        syncToast(`🎯 ${m.name} 取骰！`);
-                    }
+                    syncToast(`🎯 ${m.name} 取骰！`);
                 }
             }finally{applyingRemote=false}
         }
