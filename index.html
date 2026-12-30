@@ -6,6 +6,8 @@
     <title>🍻 派對骰子中心</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/geometries/RoundedBoxGeometry.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
     <style>
         body {
             margin: 0; padding: 0; background-color: #0d0d0d; color: #fff;
@@ -80,6 +82,24 @@
         #start-btn { background: #2ecc71; color: white; width: 100%; margin-top: 15px; padding: 15px; font-size: 1.3rem; }
         
         #debug-log { position: absolute; top: 10px; left: 10px; color: #aaa; font-size: 12px; pointer-events: none; z-index: 10; display: none; }
+        #room-box { margin-top:18px; padding-top:14px; border-top:1px solid rgba(255,255,255,.25); text-align:center; }
+        #room-box input { width:100%; box-sizing:border-box; padding:10px; font-size:1rem; border-radius:8px; border:1px solid #7f8c8d; background:#34495e; color:#fff; margin:6px 0; text-align:center; }
+        .room-row { display:flex; gap:8px; } .room-row button { flex:1; padding:11px 6px; font-size:1rem; }
+        #create-room-btn { background:#f39c12; color:#fff; } #join-room-btn { background:#3498db; color:#fff; }
+        #leave-room-btn { background:#607d8b; color:#fff; width:100%; margin-top:8px; padding:11px; font-size:1rem; display:none; }
+        #copy-room-btn { background:#8e44ad; color:#fff; width:100%; margin-top:8px; padding:11px; font-size:1rem; display:none; }
+        #room-status { margin-top:10px; font-weight:bold; line-height:1.5; }
+        #room-members { margin-top:6px; font-size:.95rem; line-height:1.7; }
+        #room-qr { display:none; background:#fff; padding:10px; border-radius:12px; margin:12px auto 0; width:fit-content; }
+        #room-bar { position:fixed; top:10px; right:10px; z-index:200; display:none; align-items:center; gap:8px;
+            background:rgba(0,0,0,.65); padding:7px 12px; border-radius:20px; font-size:.9rem; }
+        #room-bar button { padding:6px 12px; font-size:.85rem; background:#f39c12; color:#fff; }
+        #sync-toast { position:fixed; top:56px; left:50%; transform:translateX(-50%); z-index:300; display:none;
+            background:rgba(0,0,0,.8); color:#f1c40f; padding:10px 18px; border-radius:24px; font-weight:bold; max-width:90%; text-align:center; }
+        #qr-overlay { position:fixed; inset:0; z-index:400; display:none; background:rgba(0,0,0,.85);
+            flex-direction:column; justify-content:center; align-items:center; gap:14px; }
+        #qr-overlay .qr-big { background:#fff; padding:14px; border-radius:14px; }
+        #menu-screen { overflow-y:auto; padding:20px 0; box-sizing:border-box; }
         #signature { position: fixed; bottom: 10px; right: 15px; color: rgba(255, 255, 255, 0.3); font-size: 0.85rem; letter-spacing: 1.5px; z-index: 1000; pointer-events: none; }
     </style>
 </head>
@@ -116,6 +136,22 @@
             </div>
 
             <button id="start-btn" onclick="startGame()">進入遊戲</button>
+
+            <div id="room-box">
+                <div style="font-size:1.15rem;font-weight:bold;color:#f39c12;">👥 連線一起玩（掃 QR Code）</div>
+                <div style="font-size:.9rem;opacity:.85;margin-top:4px;">不進房也能單機玩。開房後朋友掃 QR 進同一房，誰搖骰、開牌，全員同步看到！</div>
+                <input id="my-name" type="text" placeholder="輸入你的名字" maxlength="12">
+                <div class="room-row">
+                    <button id="create-room-btn" onclick="createRoom()">🏠 開房間</button>
+                    <input id="room-code-input" type="text" placeholder="房號" maxlength="8" style="text-transform:uppercase;flex:1;margin:0;">
+                    <button id="join-room-btn" onclick="joinRoom(document.getElementById('room-code-input').value)">加入</button>
+                </div>
+                <div id="room-status">目前：單機模式</div>
+                <div id="room-members"></div>
+                <div id="room-qr"></div>
+                <button id="copy-room-btn" onclick="copyRoomLink()">📋 複製房間連結（貼 LINE 群組）</button>
+                <button id="leave-room-btn" onclick="leaveRoom(false)">🚪 離開房間</button>
+            </div>
         </div>
     </div>
 
@@ -141,6 +177,13 @@
         </div>
     </div>
 
+    <div id="room-bar"><span id="room-bar-text"></span><button onclick="showQrOverlay()">📱 QR</button></div>
+    <div id="sync-toast"></div>
+    <div id="qr-overlay" onclick="this.style.display='none'">
+        <div id="qr-overlay-title" style="font-size:1.3rem;font-weight:bold;"></div>
+        <div class="qr-big" id="qr-overlay-code"></div>
+        <div>朋友掃 QR Code 加入同一房（點任意處關閉）</div>
+    </div>
     <div id="signature">蔡肯特製作</div>
 
     <script>
@@ -209,7 +252,9 @@
         }
 
         function startGame() {
-            initAudio(); 
+            initAudio();
+            if (!applyingRemote) syncSend({game:'start', mode:document.getElementById('game-mode').value,
+                style:document.getElementById('dice-style').value, count:diceCount});
             currentMode = document.getElementById('game-mode').value;
             applyDiceStyle(); 
             extractedCount = 0; 
@@ -406,7 +451,8 @@
         }
 
         function startRolling() {
-            initAudio(); 
+            initAudio();
+            if (!applyingRemote) syncSend({game:'rollStart', count:diceArray.filter(d=>!d.isExtracted).length});
             gameState = 'rolling';
             cupState = 'closed'; 
             document.getElementById('extract-ui').style.display = 'none'; 
@@ -421,7 +467,12 @@
             });
         }
 
-        function stopRolling() {
+        function stopRolling(presetValues) {
+            if (!applyingRemote && syncRoom) {
+                const vals = diceArray.filter(d=>!d.isExtracted).map(()=>Math.floor(Math.random()*6)+1);
+                syncSend({game:'rollStop', vals:vals, count:vals.length});
+                presetValues = vals.slice();
+            }
             gameState = 'stopping';
             const shakeBtn = document.getElementById('shake-btn');
             shakeBtn.innerText = "⏳ 結算中..."; shakeBtn.disabled = true;
@@ -435,7 +486,7 @@
 
             diceArray.forEach(dice => {
                 if(!dice.isExtracted) {
-                    const result = Math.floor(Math.random() * 6) + 1;
+                    const result = (presetValues && presetValues.length) ? presetValues.shift() : Math.floor(Math.random() * 6) + 1;
                     dice.faceValue = result; 
                     
                     const base = rotations[result];
@@ -469,13 +520,21 @@
             document.getElementById('open-btn').innerText = (cupState === 'open') ? "蓋上骰鐘" : "🚨 開牌！";
             
             if(currentMode === 'extract') {
-                // 觸發時改為 CSS grid，確保按鈕絕對等寬
                 document.getElementById('extract-ui').style.display = (cupState === 'open') ? 'grid' : 'none';
             }
+            if (!applyingRemote) syncSend({game:'open', open:cupState==='open',
+                vals:diceArray.map(d=>d.faceValue)});
+            if (cupState === 'open') showValuesLog();
+        }
+        function showValuesLog() {
+            const vals = diceArray.filter(d=>!d.isExtracted).map(d=>d.faceValue);
+            if (vals.length) document.getElementById('debug-log').innerText =
+                '🎲 點數：' + vals.join('、') + '（共 ' + vals.reduce((a,b)=>a+b,0) + ' 點）';
         }
 
         function extractDice(type) {
             if(gameState !== 'idle') return;
+            if (!applyingRemote) syncSend({game:'extract', type:type});
             let matched = 0;
             
             diceArray.forEach(dice => {
@@ -517,7 +576,7 @@
                      document.getElementById('debug-log').innerText = "全部抓完啦！可重新搖骰。";
                  }
             } else {
-                 alert("場上沒有符合條件的骰子喔！");
+                 if (!applyingRemote) alert("場上沒有符合條件的骰子喔！");
             }
         }
 
@@ -580,6 +639,7 @@
                     let shakeBtn = document.getElementById('shake-btn');
                     shakeBtn.innerText = "⚡ 搖骰"; shakeBtn.disabled = false;
                     document.getElementById('debug-log').innerText = "已就緒";
+                    if (currentMode === 'bowl') showValuesLog();
                 }
             }
 
@@ -605,6 +665,175 @@
             camera.updateProjectionMatrix();
             renderer.setSize(container.clientWidth, container.clientHeight);
         });
+
+        // ===== 👥 連線同步（MQTT 公共 broker，免註冊；沿用派對小遊戲方式）=====
+        const SYNC_BROKER = "wss://broker.emqx.io:8084/mqtt";
+        let syncClient=null, syncRoom="", syncId="p"+Math.random().toString(36).slice(2,10);
+        let syncMembers=new Map(), syncSeen=new Set(), syncHeartbeat=null, syncPrune=null;
+        let applyingRemote=false, syncJoinedAt=0;
+        const $id = id => document.getElementById(id);
+        function escHtml(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+        function roomLink(){return location.origin+location.pathname+(syncRoom?"?room="+syncRoom:"")}
+        function makeQr(el,text,size){el.innerHTML="";try{new QRCode(el,{text,width:size||170,height:size||170})}catch(e){}}
+        function syncToast(msg){const t=$id('sync-toast');t.textContent=msg;t.style.display='block';
+            clearTimeout(syncToast._t);syncToast._t=setTimeout(()=>t.style.display='none',4500)}
+        function myName(){return $id('my-name').value.trim()||"玩家"}
+        function syncSend(obj){
+            if(!syncClient||!syncRoom||applyingRemote)return;
+            const msg={...obj,kind:"event",id:syncId,joined:syncJoinedAt,name:myName(),
+                eid:syncId+"-"+Date.now()+"-"+Math.random().toString(36).slice(2,7),ts:Date.now()};
+            syncSeen.add(msg.eid);
+            try{syncClient.publish("kent18d/v1/"+syncRoom,JSON.stringify(msg),{qos:0})}catch(e){}
+        }
+        function syncPresence(kind){
+            if(!syncClient||!syncRoom)return;
+            const msg={kind:kind||"presence",id:syncId,joined:syncJoinedAt,name:myName(),ts:Date.now()};
+            try{syncClient.publish("kent18d/v1/"+syncRoom,JSON.stringify(msg),{qos:0})}catch(e){}
+        }
+        function renderMembers(){
+            const now=Date.now();
+            for(const[k,v]of syncMembers) if(now-v.ts>11000) syncMembers.delete(k);
+            const list=[...syncMembers.entries()].sort((a,b)=>(a[1].joined-b[1].joined)||(a[0]<b[0]?-1:1));
+            $id('room-members').innerHTML=list.map(([id,v])=>
+                (id===syncId?"🟢 ":"👤 ")+escHtml(v.name)).join("　");
+            if(syncRoom){
+                $id('room-status').innerHTML=`🏠 房號 <b style="font-size:24px;letter-spacing:2px">${syncRoom}</b>・目前 ${list.length} 人在房間<br><span style="font-size:14px;opacity:.9">朋友掃下面 QR Code 或輸入房號就能加入同步玩</span>`;
+                $id('room-bar').style.display='flex';
+                $id('room-bar-text').textContent=`🏠 ${syncRoom}・${list.length}人`;
+            } else { $id('room-bar').style.display='none'; }
+        }
+        function ensureStarted(m){
+            const mode=m.mode||currentMode, count=Math.min(10,Math.max(1,+m.count||diceCount));
+            const inMenu=$id('menu-screen').style.display!=='none';
+            if(inMenu||mode!==currentMode||count!==diceCount||(m.style&&m.style!==$id('dice-style').value)){
+                $id('game-mode').value=mode; if(m.style)$id('dice-style').value=m.style;
+                diceCount=count; $id('dice-count-display').innerText=count;
+                startGame();
+            }
+        }
+        function applyRemote(m){
+            if(m.id===syncId)return;
+            if(m.kind==="presence"||m.kind==="hello"){
+                const old=syncMembers.get(m.id);
+                syncMembers.set(m.id,{name:m.name||"玩家",ts:Date.now(),
+                    joined:(+m.joined>0?+m.joined:(old?old.joined:Date.now()))});
+                if(m.kind==="hello"){syncPresence("presence");syncToast(`👋 ${m.name} 加入房間了！`)}
+                renderMembers();return;
+            }
+            if(m.kind==="leave"){syncMembers.delete(m.id);renderMembers();syncToast(`👋 ${m.name} 離開房間`);return}
+            if(m.kind!=="event"||!m.eid||syncSeen.has(m.eid))return;
+            syncSeen.add(m.eid); if(syncSeen.size>300)syncSeen=new Set([...syncSeen].slice(-150));
+            const old=syncMembers.get(m.id);
+            syncMembers.set(m.id,{name:m.name||"玩家",ts:Date.now(),
+                joined:(+m.joined>0?+m.joined:(old?old.joined:Date.now()))});
+            renderMembers();
+            applyingRemote=true;
+            try{
+                if(m.game==="start"){ensureStarted(m);syncToast(`🎲 ${m.name} 開局了！`)}
+                else if(m.game==="rollStart"){
+                    ensureStarted(m);
+                    if(gameState==='idle'){startRolling();syncToast(`⚡ ${m.name} 搖骰中…`)}
+                }
+                else if(m.game==="rollStop"){
+                    ensureStarted(m);
+                    const vals=(Array.isArray(m.vals)?m.vals:[]).map(v=>Math.min(6,Math.max(1,+v||1)));
+                    if(gameState==='idle')startRolling();
+                    if(gameState==='rolling'){
+                        stopRolling(vals.slice());
+                        syncToast(currentMode==='bowl'
+                            ? `🎲 ${m.name} 擲了 ${vals.length} 顆：${vals.join('、')}`
+                            : `🎲 ${m.name} 擲了 ${vals.length} 顆骰子（開牌看點數）`);
+                        if(navigator.vibrate)navigator.vibrate(120);
+                    }
+                }
+                else if(m.game==="open"){
+                    ensureStarted(m);
+                    if(gameState==='idle'&&currentMode!=='bowl'){
+                        const want=m.open?'open':'closed';
+                        if(cupState!==want)toggleOpen();
+                        if(m.open&&Array.isArray(m.vals))
+                            syncToast(`🚨 ${m.name} 開牌！點數：${m.vals.join('、')}`);
+                    }
+                }
+                else if(m.game==="extract"){
+                    ensureStarted(m);
+                    if(gameState==='idle'){
+                        if(cupState!=='open')toggleOpen();
+                        extractDice(m.type);
+                        syncToast(`🎯 ${m.name} 取骰！`);
+                    }
+                }
+            }finally{applyingRemote=false}
+        }
+        function createRoom(){
+            const chars="ABCDEFGHJKMNPQRSTUVWXYZ23456789";let code="";
+            for(let i=0;i<6;i++)code+=chars[Math.floor(Math.random()*chars.length)];
+            $id('room-code-input').value=code;joinRoom(code);
+        }
+        function joinRoom(code){
+            const name=$id('my-name').value.trim();
+            if(!name){$id('room-status').textContent="✏️ 先輸入你的名字，再開房/加入喔！";$id('my-name').focus();return}
+            localStorage.setItem("dice18dName",name);
+            code=String(code||"").trim().toUpperCase().replace(/[^A-Z0-9]/g,"");
+            if(code.length<4){$id('room-status').textContent="房號至少 4 碼喔！";return}
+            if(typeof mqtt==="undefined"){$id('room-status').textContent="⚠️ 連線元件載入失敗，請重新整理再試（單機仍可玩）";return}
+            leaveRoom(true);
+            syncRoom=code;syncMembers=new Map();syncJoinedAt=Date.now();
+            syncMembers.set(syncId,{name,ts:Date.now(),joined:syncJoinedAt});
+            $id('room-status').textContent="🔄 連線中…房號 "+code;
+            $id('leave-room-btn').style.display='block';$id('copy-room-btn').style.display='block';
+            $id('room-qr').style.display='block';makeQr($id('room-qr'),roomLink());
+            history.replaceState(null,"",roomLink());
+            syncClient=mqtt.connect(SYNC_BROKER,{connectTimeout:8000,reconnectPeriod:2000,keepalive:30,
+                clientId:"kent18d-"+syncId+"-"+Math.random().toString(36).slice(2,7)});
+            syncClient.on("connect",()=>{
+                syncClient.subscribe("kent18d/v1/"+syncRoom,err=>{
+                    if(err){$id('room-status').textContent="⚠️ 加入房間失敗，請再試一次";return}
+                    syncPresence("hello");renderMembers();
+                    syncToast(`🏠 已進入房間 ${syncRoom}，分享 QR 給朋友一起玩！`);
+                });
+            });
+            syncClient.on("message",(topic,payload)=>{
+                try{applyRemote(JSON.parse(payload.toString()))}catch(e){}
+            });
+            syncClient.on("reconnect",()=>{if(syncRoom)$id('room-status').textContent="🔄 連線中斷，重新連線中…房號 "+syncRoom});
+            syncClient.on("error",()=>{if(syncRoom)$id('room-status').textContent="⚠️ 連線有問題，自動重連中…（單機遊戲仍可玩）"});
+            clearInterval(syncHeartbeat);clearInterval(syncPrune);
+            syncHeartbeat=setInterval(()=>{syncPresence("presence");
+                const me=syncMembers.get(syncId);if(me){me.ts=Date.now();me.name=myName()}},4000);
+            syncPrune=setInterval(renderMembers,5000);
+            renderMembers();
+        }
+        function leaveRoom(silent){
+            if(syncClient){try{syncPresence("leave");syncClient.end(true)}catch(e){}syncClient=null}
+            clearInterval(syncHeartbeat);clearInterval(syncPrune);
+            syncRoom="";syncMembers=new Map();
+            $id('room-members').innerHTML="";$id('room-qr').style.display='none';
+            $id('leave-room-btn').style.display='none';$id('copy-room-btn').style.display='none';
+            $id('room-bar').style.display='none';
+            if(!silent){$id('room-status').textContent="目前：單機模式";history.replaceState(null,"",location.pathname)}
+        }
+        async function copyRoomLink(){
+            try{await navigator.clipboard.writeText(roomLink());
+                $id('copy-room-btn').textContent="✅ 房間連結已複製，貼到 LINE 群組吧！"}
+            catch(e){prompt("複製房間連結分享給朋友：",roomLink())}
+        }
+        function showQrOverlay(){
+            if(!syncRoom)return;
+            $id('qr-overlay-title').textContent="🏠 房號 "+syncRoom;
+            makeQr($id('qr-overlay-code'),roomLink(),220);
+            $id('qr-overlay').style.display='flex';
+        }
+        window.addEventListener("beforeunload",()=>syncPresence("leave"));
+        (function(){
+            const saved=localStorage.getItem("dice18dName")||localStorage.getItem("partyName")||"";
+            if(saved)$id('my-name').value=saved;
+            const code=new URLSearchParams(location.search).get("room");
+            if(code){$id('room-code-input').value=code.toUpperCase();
+                if(saved)joinRoom(code);
+                else $id('room-status').innerHTML=`🏠 朋友邀請你進房間 <b>${escHtml(code.toUpperCase())}</b><br>輸入你的名字後按「加入」就能同步玩！`;
+            }
+        })();
     </script>
 </body>
 </html>
